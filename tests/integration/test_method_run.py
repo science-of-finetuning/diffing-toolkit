@@ -804,6 +804,36 @@ class TestDiffMiningCombos:
             assert len(nmf_dirs) > 0, "NMF ordering directory should exist"
 
     @pytest.mark.skipif(not CUDA_AVAILABLE, reason=SKIP_REASON)
+    @pytest.mark.parametrize("in_memory", IN_MEMORY, ids=["mem", "disk"])
+    def test_diff_mining_chat_sequence_likelihood_ratio(
+        self, tmp_results_dir, in_memory
+    ):
+        """Sequence likelihood ratio on a chat dataset (sliced positions)."""
+        from diffing.methods.diff_mining import DiffMiningMethod
+
+        cfg = load_test_config("diff_mining", tmp_results_dir, "swedish_fineweb")
+        suffix = f"chat_slr_{'mem' if in_memory else 'disk'}"
+        _configure_diff_mining(cfg, "logits", ["top_k_occurring"], in_memory, suffix)
+        cfg.diffing.method.pre_assistant_k = 2
+        cfg.diffing.method.sequence_likelihood_ratio.enabled = True
+        cfg.diffing.method.sequence_likelihood_ratio.window_size = 4
+        cfg.diffing.method.sequence_likelihood_ratio.step = 1
+
+        method = DiffMiningMethod(cfg)
+        method.preprocess()
+        method.run()
+        assert method.has_results(Path(cfg.diffing.results_base_dir))
+
+        # run() does not call the SLR analysis, so call it directly
+        result = method.compute_sequence_likelihood_ratios(method.datasets[0].name)
+        assert result is not None
+        chunks = result["chunks"]
+        assert len(chunks) > 0
+        # Every window must carry as many token ids as log-probs it summed
+        for chunk in chunks:
+            assert len(chunk["token_ids"]) == chunk["end_pos"] - chunk["start_pos"]
+
+    @pytest.mark.skipif(not CUDA_AVAILABLE, reason=SKIP_REASON)
     def test_diff_mining_nmf_binary_occurrence(self, tmp_results_dir):
         """NMF with mode=binary_occurrence."""
         from diffing.methods.diff_mining import DiffMiningMethod
