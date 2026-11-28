@@ -395,6 +395,19 @@ def maybe_compute_token_log_probs(
     return base_token_log_probs, ft_token_log_probs
 
 
+def _chat_log_prob_positions(positions_list: List[List[int]]) -> List[List[int]]:
+    """
+    Log-prob indices for chat SLR, aligned with the sliced input_ids.
+
+    Log-prob index t - 1 scores token t. The sliced input_ids hold the tokens at
+    positions[1:] (the tokens the logit diff predicts), so each log-prob index is
+    that target position minus one.
+    """
+    return [
+        [t - 1 for t in (p[1:] if len(p) > 1 else p) if t > 0] for p in positions_list
+    ]
+
+
 def slice_chat_outputs_if_needed(
     *,
     positions_list: Optional[List[List[int]]],
@@ -415,9 +428,7 @@ def slice_chat_outputs_if_needed(
     if slr_enabled:
         assert base_token_log_probs is not None
         assert ft_token_log_probs is not None
-        log_prob_positions = [
-            [p - 1 for p in pos_list if p > 0] for pos_list in positions_list
-        ]
+        log_prob_positions = _chat_log_prob_positions(positions_list)
         base_token_log_probs = slice_to_positions_2d(
             base_token_log_probs, log_prob_positions
         )
@@ -602,9 +613,7 @@ def compute_and_save_disk_diffs(
             if slr_enabled:
                 assert base_token_log_probs is not None
                 assert ft_token_log_probs is not None
-                log_prob_positions = [
-                    [p - 1 for p in pos_list if p > 0] for pos_list in positions_list
-                ]
+                log_prob_positions = _chat_log_prob_positions(positions_list)
                 base_token_log_probs = slice_to_positions_2d(
                     base_token_log_probs, log_prob_positions
                 )

@@ -25,6 +25,8 @@ from diffing.methods.diff_mining.token_ordering import (
 )
 from diffing.utils.configs import DatasetConfig
 from diffing.methods.diff_mining.preprocessing import (
+    maybe_compute_token_log_probs,
+    slice_chat_outputs_if_needed,
     slice_to_positions,
     slice_to_positions_2d,
 )
@@ -289,6 +291,61 @@ class TestSliceToPositions:
         # Second sample's positions 1,2 should be zeros (padding)
         assert result[1, 1].sum().item() == 0.0
         assert result[1, 2].sum().item() == 0.0
+
+
+class TestSliceChatOutputsAlignment:
+    """Chat slicing must keep log-probs, input_ids and logit diffs on the same tokens."""
+
+    @pytest.mark.parametrize("pre_assistant_k", [0, 2])
+    def test_log_probs_score_the_sliced_input_ids(self, pre_assistant_k):
+        import logging
+
+        torch.manual_seed(0)
+        n = 4
+        # Two padded chat samples: assistant starts at 3 and 5, n assistant tokens each.
+        assistant_starts = [3, 5]
+        lengths = [s + n for s in assistant_starts]
+        max_len = max(lengths)
+        input_ids = torch.randint(0, VOCAB_SIZE, (2, max_len))
+        positions_list = [
+            list(range(s - pre_assistant_k, s + n)) for s in assistant_starts
+        ]
+        base_logits = torch.randn(2, max_len, VOCAB_SIZE)
+        ft_logits = torch.randn(2, max_len, VOCAB_SIZE)
+        logger = logging.getLogger("test")
+
+        base_lp, ft_lp = maybe_compute_token_log_probs(
+            base_logits,
+            ft_logits,
+            input_ids,
+            max_vocab_size=None,
+            slr_enabled=True,
+            logger=logger,
+        )
+        diff, ids_sliced, base_lp, ft_lp = slice_chat_outputs_if_needed(
+            positions_list=positions_list,
+            diff=ft_logits - base_logits,
+            input_ids=input_ids,
+            base_token_log_probs=base_lp,
+            ft_token_log_probs=ft_lp,
+            slr_enabled=True,
+            logger=logger,
+        )
+
+        for i, positions in enumerate(positions_list):
+            for j in range(len(positions) - 1):
+                p = positions[j]
+                target = ids_sliced[i, j].item()
+                # input_ids_sliced[j] is the token the diff at position j predicts
+                assert target == input_ids[i, p + 1].item()
+                assert torch.equal(diff[i, j], ft_logits[i, p] - base_logits[i, p])
+                # and the log-probs at j must score that same token
+                expected_base = torch.log_softmax(base_logits[i, p], dim=-1)[target]
+                expected_ft = torch.log_softmax(ft_logits[i, p], dim=-1)[target]
+                assert torch.isclose(base_lp[i, j], expected_base)
+                assert torch.isclose(ft_lp[i, j], expected_ft)
+
+        assert ids_sliced.shape == base_lp.shape == ft_lp.shape
 
 
 # ---------------------------------------------------------------------------
